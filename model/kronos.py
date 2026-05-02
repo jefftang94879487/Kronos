@@ -470,6 +470,9 @@ def auto_regressive_inference(tokenizer, model, x, x_stamp, y_stamp, max_context
 
 
 def calc_time_stamps(x_timestamp):
+    # pandas 3.0 removed .dt from DatetimeIndex — only Series.dt works
+    if not isinstance(x_timestamp, pd.Series):
+        x_timestamp = pd.Series(x_timestamp)
     time_df = pd.DataFrame()
     time_df['minute'] = x_timestamp.dt.minute
     time_df['hour'] = x_timestamp.dt.hour

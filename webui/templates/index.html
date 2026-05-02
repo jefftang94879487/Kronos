@@ -633,6 +633,16 @@
         </div>
     </div>
 
+    <!-- Kronos Prediction Journal -->
+    <div class="journal-panel" style="background:white;border-radius:15px;padding:25px;margin-top:20px;box-shadow:0 10px 30px rgba(0,0,0,0.2);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;">
+            <h2 style="color:#4a5568;border-bottom:2px solid #e2e8f0;padding-bottom:10px;width:100%;">📋 Kronos Prediction Journal</h2>
+        </div>
+        <div id="journal-pending" style="margin-bottom:20px;"></div>
+        <div id="journal-recent"></div>
+    </div>
+</div>
+
     <script>
         // Global variables
         let currentDataFile = null;
@@ -640,9 +650,123 @@
         let availableModels = [];
         let modelLoaded = false;
 
-        // Initialize after page loads
+        // ─── Journal ───────────────────────────────────────────────────────────
+        async function loadJournal() {
+            try {
+                const resp = await axios.get('/api/journal');
+                renderJournalPending(resp.data.pending || []);
+                renderJournalRecent(resp.data.recent || []);
+            } catch (e) {
+                console.error('Journal load failed:', e);
+            }
+        }
+
+        async function evaluateJournal() {
+            const btn = document.getElementById('eval-btn');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Evaluating...'; }
+            try {
+                const resp = await axios.post('/api/journal/evaluate');
+                alert(resp.data.message);
+                loadJournal();
+            } catch (e) {
+                alert('Evaluate failed: ' + (e.response?.data?.error || e.message));
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = '🔄 Evaluate Pending'; }
+            }
+        }
+
+        function renderJournalPending(pending) {
+            const el = document.getElementById('journal-pending');
+            if (!pending || pending.length === 0) {
+                el.innerHTML = '<p style="color:#888">No pending predictions</p>';
+                return;
+            }
+            const rows = pending.map(p => {
+                const pct = p.kronos_pct_predicted;
+                const dir = p.direction;
+                const dirColor = dir === 'UP' ? '#26a69a' : '#ef5350';
+                const dirArrow = dir === 'UP' ? '▲' : '▼';
+                const pctStr = pct != null ? `<span style="color:${dirColor};font-weight:bold">${dirArrow} ${Math.abs(pct)}%</span>` : '-';
+                const conf = p.confidence != null ? `${p.confidence}%` : '-';
+                const target = p.predicted_price != null ? `→ $${Number(p.predicted_price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6})}` : '';
+                return `<tr>
+                    <td style="padding:8px;border-bottom:1px solid #eee;font-weight:600">${(p.coin||'').toUpperCase()}</td>
+                    <td style="padding:8px;border-bottom:1px solid #eee"><span style="color:${dirColor};font-weight:bold">${dir}</span></td>
+                    <td style="padding:8px;border-bottom:1px solid #eee">$${Number(p.entry_price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6})}</td>
+                    <td style="padding:8px;border-bottom:1px solid #eee">${target}</td>
+                    <td style="padding:8px;border-bottom:1px solid #eee;color:${dirColor};font-weight:bold">${pctStr}</td>
+                    <td style="padding:8px;border-bottom:1px solid #eee">${conf}</td>
+                    <td style="padding:8px;border-bottom:1px solid #eee"><span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:12px;font-size:12px">${p.strategy_name||'N/A'}</span></td>
+                    <td style="padding:8px;border-bottom:1px solid #eee;font-size:12px;color:#888">${p.date_created||''}</td>
+                </tr>`;
+            }).join('');
+            el.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <h3 style="color:#b45309">⏳ Pending (${pending.length})</h3>
+                    <button id="eval-btn" onclick="evaluateJournal()" style="background:#b45309;color:white;border:none;padding:8px 16px;border-radius:8px;cursor:pointer;font-size:13px">🔄 Evaluate Pending</button>
+                </div>
+                <div style="overflow-x:auto;">
+                <table style="width:100%;border-collapse:collapse;font-size:14px;">
+                    <thead>
+                        <tr style="background:#f8fafc;text-align:left">
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Coin</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Direction</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Entry</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Target</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Predicted %</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Confidence</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Strategy</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Date</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table></div>`;
+        }
+
+        function renderJournalRecent(recent) {
+            const el = document.getElementById('journal-recent');
+            if (!recent || recent.length === 0) {
+                el.innerHTML = '<p style="color:#888">No evaluated predictions yet</p>';
+                return;
+            }
+            const rows = recent.map(p => {
+                const status = p.status;
+                const badgeColor = status === 'correct' ? '#26a69a' : status === 'wrong' ? '#ef5350' : '#888';
+                const pl = p.profit_loss_percent != null ? `${p.profit_loss_percent > 0 ? '+' : ''}${p.profit_loss_percent}%` : '-';
+                const plColor = (p.profit_loss_percent || 0) >= 0 ? '#26a69a' : '#ef5350';
+                return `<tr>
+                    <td style="padding:7px;border-bottom:1px solid #eee;font-weight:600">${(p.coin||'').toUpperCase()}</td>
+                    <td style="padding:7px;border-bottom:1px solid #eee">${p.direction||'-'}</td>
+                    <td style="padding:7px;border-bottom:1px solid #eee">$${Number(p.entry_price).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:6})}</td>
+                    <td style="padding:7px;border-bottom:1px solid #eee"><span style="color:${plColor};font-weight:bold">${pl}</span></td>
+                    <td style="padding:7px;border-bottom:1px solid #eee"><span style="background:${badgeColor}20;color:${badgeColor};padding:2px 8px;border-radius:12px;font-size:12px">${status||''}</span></td>
+                    <td style="padding:7px;border-bottom:1px solid #eee"><span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:12px;font-size:12px">${p.strategy_name||''}</span></td>
+                    <td style="padding:7px;border-bottom:1px solid #eee;font-size:12px;color:#888">${p.evaluated_at||''}</td>
+                </tr>`;
+            }).join('');
+            el.innerHTML = `
+                <h3 style="color:#4a5568;margin-bottom:10px">✅ Recently Evaluated</h3>
+                <div style="overflow-x:auto;">
+                <table style="width:100%;border-collapse:collapse;font-size:14px;">
+                    <thead>
+                        <tr style="background:#f8fafc;text-align:left">
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Coin</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Dir</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Entry</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">P/L</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Status</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Strategy</th>
+                            <th style="padding:8px;border-bottom:2px solid #e2e8f0">Evaluated</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table></div>`;
+        }
+
+        // Load journal on page init
         document.addEventListener('DOMContentLoaded', function() {
             initializeApp();
+            loadJournal();
         });
 
         // Initialize application

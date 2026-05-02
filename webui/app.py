@@ -697,12 +697,103 @@ def get_model_status():
             'message': 'Kronos model library not available, please install related dependencies'
         })
 
+# ─── Journal API ──────────────────────────────────────────────────────────────
+
+JOURNAL_FILE = "/home/bufei/crypto-tracker/data/predictions.json"
+KRAKEN_PRICE_MAP = {
+    "bitcoin": "XBTUSD", "ethereum": "XETHZUSD", "solana": "SOLUSD",
+    "cardano": "ADAUSD", "dogecoin": "XDGUSD", "avalanche-2": "AVAXUSD",
+    "polkadot": "DOTUSD", "chainlink": "LINKUSD", "matic-network": "MATICUSD",
+    "litecoin": "XLTCZUSD", "tron": "TRXUSD", "uniswap": "UNIUSD",
+    "cosmos": "ATOMUSD", "stellar": "XLMUSD", "near": "NEARUSD",
+    "aptos": "APTUSD", "ethereum-classic": "XETCZUSD", "filecoin": "FILUSD",
+    "hedera": "HBARUSD", "algorand": "ALGOUSD", "vechain": "VETUSD",
+    "injective-protocol": "INJUSD", "optimism": "OPUSD", "arbitrum": "ARBUSD",
+    "render-token": "RNDRUSD", "immutable-x": "IMXUSD", "fantom": "FTMUSD",
+    "multiversx": "EGLDUSD", "aave": "AAVEUSD", "maker": "MKRUSD",
+    "axie-infinity": "AXSUSD", "flow": "FLOWUSD",
+}
+
+
+@app.route('/api/journal')
+def get_journal():
+    """Return all predictions from predictions.json."""
+    try:
+        if not os.path.exists(JOURNAL_FILE):
+            return jsonify({"pending": [], "recent": []})
+        with open(JOURNAL_FILE) as f:
+            preds = json.load(f)
+        pending = [p for p in preds if p["status"] == "pending"]
+        recent = [p for p in preds if p["status"] != "pending"][-20:]
+        return jsonify({"pending": pending, "recent": recent})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/journal/evaluate', methods=['POST'])
+def evaluate_journal():
+    """Evaluate all pending predictions against current Kraken prices."""
+    try:
+        if not os.path.exists(JOURNAL_FILE):
+            return jsonify({"error": "No predictions file"})
+        with open(JOURNAL_FILE) as f:
+            preds = json.load(f)
+
+        pending = [p for p in preds if p["status"] == "pending"]
+        updated = []
+        for p in pending:
+            pair = KRAKEN_PRICE_MAP.get(p["coin"])
+            if not pair:
+                continue
+            url = f"https://api.kraken.com/0/public/Ticker?pair={pair}"
+            try:
+                with urllib.request.urlopen(url, timeout=8) as r:
+                    data = json.loads(r.read())
+                result = data.get("result", {})
+                for v in result.values():
+                    if isinstance(v, dict) and "c" in v:
+                        current = float(v["c"][0])
+                        p["actual_price"] = round(current, 6)
+                        target = float(p["predicted_price"])
+                        direction = p["direction"]
+                        if direction == "UP":
+                            correct = current >= target
+                        else:
+                            correct = current <= target
+                        p["status"] = "correct" if correct else "wrong"
+                        p["profit_loss_percent"] = round(
+                            (current - float(p["entry_price"])) / float(p["entry_price"]) * 100, 2
+                        )
+                        p["evaluated_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+                        updated.append(p)
+                        break
+            except Exception:
+                continue
+
+        remaining = [p for p in preds if p["status"] == "pending"]
+        other = [p for p in preds if p["status"] not in ("pending",)]
+        with open(JOURNAL_FILE, "w") as f:
+            json.dump(other + remaining + updated, f, indent=2)
+
+        return jsonify({
+            "evaluated": updated,
+            "remaining_pending": len(remaining),
+            "message": f"Evaluated {len(updated)} predictions"
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--port', type=int, default=7070)
+    args = parser.parse_args()
+    port = int(os.environ.get('FLASK_RUN_PORT', args.port))
     print("Starting Kronos Web UI...")
     print(f"Model availability: {MODEL_AVAILABLE}")
     if MODEL_AVAILABLE:
         print("Tip: You can load Kronos model through /api/load-model endpoint")
     else:
         print("Tip: Will use simulated data for demonstration")
-    
-    app.run(debug=True, host='0.0.0.0', port=7070)
+    app.run(debug=False, host='0.0.0.0', port=port)
